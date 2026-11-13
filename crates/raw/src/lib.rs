@@ -387,6 +387,17 @@ pub fn decode_reduced(bytes: &[u8], min_long: usize) -> Result<Option<RawImage>>
     Ok(dng::decode_reduced(bytes, min_long)?.map(lift_clipped))
 }
 
+/// Whether a DNG contains a preferred enhanced image. Callers must not fall back to a decoder
+/// that silently develops the retained original image when this image cannot be decoded.
+pub fn is_enhanced_dng(bytes: &[u8]) -> bool {
+    probe(bytes) == Some(RawFormat::Dng)
+        && craft_tiff::Tiff::parse(bytes)
+            .ok()
+            .as_ref()
+            .and_then(dng::raw_ifd)
+            .is_some_and(|ifd| ifd.u32(craft_tiff::tags::NEW_SUBFILE_TYPE) == Some(16))
+}
+
 /// Everything [`decode`] learns about a raw file except its samples: geometry, orientation, CFA,
 /// colour data, as-shot white balance, opcode lists (embedded lens corrections), metadata — read
 /// from the headers without decompressing the pixel data, for imports. Equal to

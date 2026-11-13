@@ -10,8 +10,8 @@ use craft_tiff::{ByteOrder, Ifd, Tiff};
 use lightcraft_color::Xy;
 use lightcraft_geom::Orientation;
 
-/// The main raw IFD: full-resolution (NewSubfileType 0) CFA or LinearRaw image with the most pixels.
-pub(crate) fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
+/// The original raw image: full-resolution (NewSubfileType 0) CFA or LinearRaw image with the most pixels.
+fn original_ifd(tiff: &Tiff) -> Option<&Ifd> {
     tiff.all_ifds()
         .into_iter()
         .filter(|i| i.u32(t::NEW_SUBFILE_TYPE).unwrap_or(0) == 0)
@@ -89,6 +89,15 @@ fn permute<T: Copy + Default, F: Fn(usize, usize) -> usize>(v: &mut Vec<T>, w: u
     Ok(())
 }
 
+/// Prefer the enhanced, demosaiced image (DNG 1.5), retaining the original only when no enhancement exists.
+pub(crate) fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
+    tiff.all_ifds()
+        .into_iter()
+        .filter(|i| i.u32(t::NEW_SUBFILE_TYPE) == Some(16) && i.u16(t::PHOTOMETRIC) == Some(photometric::LINEAR_RAW))
+        .max_by_key(|i| i.u64(t::IMAGE_WIDTH).unwrap_or(0).saturating_mul(i.u64(t::IMAGE_LENGTH).unwrap_or(0)))
+        .or_else(|| original_ifd(tiff))
+}
+
 fn mat3(v: Option<Vec<f64>>) -> Option<Mat3> {
     let v = v?;
     if v.len() != 9 || v.iter().any(|x| !x.is_finite()) {
@@ -106,8 +115,14 @@ fn vec3(v: Option<Vec<f64>>) -> Option<[f64; 3]> {
 /// Colour tags: DNG puts them in IFD0, but some writers use the raw IFD; prefer the raw IFD.
 /// `order` is the file's byte order (for the binary gain-table-map tags).
 pub(crate) fn color_data(ifd0: &Ifd, raw: &Ifd, order: ByteOrder) -> ColorData {
-    let get = |tag: u16| raw.f64s(tag).or_else(|| ifd0.f64s(tag));
-    let geti = |tag: u16| raw.u16(tag).or_else(|| ifd0.u16(tag));
+    color_data_shared(ifd0, raw, None, order)
+}
+
+/// [`color_data`] of an enhanced image: a colour tag it does not state is the original raw image's (`shared`),
+/// then IFD 0's.
+fn color_data_shared(ifd0: &Ifd, raw: &Ifd, shared: Option<&Ifd>, order: ByteOrder) -> ColorData {
+    let get = |tag: u16| raw.f64s(tag).or_else(|| shared.and_then(|i| i.f64s(tag))).or_else(|| ifd0.f64s(tag));
+    let geti = |tag: u16| raw.u16(tag).or_else(|| shared.and_then(|i| i.u16(tag))).or_else(|| ifd0.u16(tag));
     ColorData {
         illuminant: [geti(t::CALIBRATION_ILLUMINANT_1).unwrap_or(0), geti(t::CALIBRATION_ILLUMINANT_2).unwrap_or(0)],
         color_matrix: [mat3(get(t::COLOR_MATRIX_1)), mat3(get(t::COLOR_MATRIX_2))],
@@ -331,13 +346,32 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
     if full_w == 0 || full_h == 0 {
         return Err(RawError::Corrupt("raw image IFD without a size".into()));
     }
-    let active_area = match raw.u64s(t::ACTIVE_AREA).as_deref() {
+    // An enhanced image (NewSubfileType 16) has its own encoding, levels and opcodes, and shares the original
+    // image's framing where it states none: the original's, scaled to the enhanced size (a super-resolution
+    // enhancement has twice the pixels each way).
+    let original = (raw.u32(t::NEW_SUBFILE_TYPE) == Some(16)).then(|| original_ifd(tiff)).flatten();
+    let framing = |tag: u16| -> Option<Vec<f64>> {
+        raw.f64s(tag).or_else(|| {
+            let shared = original?;
+            let (ow, oh) = (shared.u64(t::IMAGE_WIDTH)?, shared.u64(t::IMAGE_LENGTH)?);
+            if ow == 0 || oh == 0 {
+                return None;
+            }
+            let (sx, sy) = (full_w as f64 / ow as f64, full_h as f64 / oh as f64);
+            // ActiveArea is top, left, bottom, right; the crop tags are x, y
+            let rows_first = tag == t::ACTIVE_AREA;
+            Some(shared.f64s(tag)?.into_iter().enumerate().map(|(i, v)| v * if (i % 2 == 0) == rows_first { sy } else { sx }).collect())
+        })
+    };
+    let active: Option<Vec<u64>> =
+        framing(t::ACTIVE_AREA).filter(|v| v.iter().all(|n| n.is_finite() && *n >= 0.0)).map(|v| v.into_iter().map(|n| n.round() as u64).collect());
+    let active_area = match active.as_deref() {
         Some([top, left, bottom, right]) if bottom > top && right > left && (*bottom as usize) <= full_h && (*right as usize) <= full_w => {
             Rect::new(*left as usize, *top as usize, (*right - *left) as usize, (*bottom - *top) as usize)
         }
         _ => Rect::new(0, 0, full_w, full_h),
     };
-    let crop = match (raw.f64s(t::DEFAULT_CROP_ORIGIN).as_deref(), raw.f64s(t::DEFAULT_CROP_SIZE).as_deref()) {
+    let crop = match (framing(t::DEFAULT_CROP_ORIGIN).as_deref(), framing(t::DEFAULT_CROP_SIZE).as_deref()) {
         (Some([x, y]), Some([cw, ch])) if *cw >= 1.0 && *ch >= 1.0 && *x >= 0.0 && *y >= 0.0 => {
             Rect::new(x.round() as usize, y.round() as usize, cw.round() as usize, ch.round() as usize).clipped(active_area.width, active_area.height)
         }
@@ -417,7 +451,7 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
         active_area,
         crop,
         orientation: Orientation::from_exif(ifd0.u16(t::ORIENTATION).unwrap_or(1)),
-        color: color_data(ifd0, raw, tiff.order),
+        color: color_data_shared(ifd0, raw, original, tiff.order),
         wb_multipliers: None,
         linearized,
         pixel_aspect: default_scale_aspect(raw.f64s(t::DEFAULT_SCALE).as_deref()),
