@@ -161,7 +161,11 @@ fn named_wb_and_already_applied() {
     let x = r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
              crs:WhiteBalance="Daylight" crs:Temperature="5500" crs:Tint="10" crs:AlreadyApplied="True"/>"#;
     let p = props(x);
-    assert_eq!(to_partial(&p, Target::RawAbsolute), json!({"wb": {"mode": "daylight"}}));
+    // the white point the other app resolved for Daylight on this camera, not our own Daylight
+    assert_eq!(to_partial(&p, Target::RawAbsolute), json!({"wb": {"mode": "custom", "temp": 5500.0, "tint": 10.0, "scale": "kelvin"}}));
+    // a named mode without numbers stays that mode
+    let named = props(&x.replace(r#" crs:Temperature="5500" crs:Tint="10""#, ""));
+    assert_eq!(to_partial(&named, Target::RawAbsolute), json!({"wb": {"mode": "daylight"}}));
     assert!(!has_adjustments(&p));
     let bookkeeping = r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
              xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Version="1" crs:HasSettings="True"/>"#;
@@ -262,9 +266,9 @@ fn kelvin_is_direct_on_raws_whose_camera_has_matrices() {
     let bare = props(&x.replace(r#" crs:AsShotTemperature="5400" crs:AsShotTint="-1""#, ""));
     assert_eq!(to_partial(&bare, a7m3)["wb"]["temp"], 4650.0);
     assert_eq!(to_partial(&bare, a7m2)["wb"], json!({"mode": "asShot"}));
-    // a named preset carries no numbers either way
+    // a named preset's saved numbers are read like a custom white balance's
     let daylight = props(&x.replace(r#"crs:WhiteBalance="Custom""#, r#"crs:WhiteBalance="Daylight""#));
-    assert_eq!(to_partial(&daylight, a7m3)["wb"], json!({"mode": "daylight"}));
+    assert_eq!(to_partial(&daylight, a7m3)["wb"], json!({"mode": "custom", "temp": 4650.0, "tint": 3.0, "scale": "kelvin"}));
 }
 
 #[test]
@@ -394,4 +398,21 @@ fn a_monochrome_look_makes_the_photo_bw_whatever_the_outer_flag_says() {
         let partial = to_partial(&props(&xml), Target::RawAbsolute);
         assert_eq!(partial.get("treatment").and_then(Value::as_str), expected, "outer {outer:?}, look {nested:?}");
     }
+}
+
+/// Auto and the named modes store the white point Lightroom resolved; that is what the photo looked like there.
+#[test]
+fn saved_named_and_auto_white_balance_keep_their_resolved_numbers() {
+    for mode in ["Auto", "Daylight", "Cloudy", "Shade", "Tungsten", "Fluorescent", "Flash", "Custom"] {
+        let p = props(&format!(
+            r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:WhiteBalance="{mode}" crs:Temperature="5275" crs:Tint="13"/>"#
+        ));
+        let settings = apply_partial(&DevelopSettings::default(), &to_partial(&p, Target::RawAbsolute), 1.0);
+        assert_eq!(settings.wb.mode, WbMode::Custom, "{mode}");
+        assert_eq!((settings.wb.temp, settings.wb.tint), (5275.0, 13.0), "{mode}");
+    }
+    let as_shot = props(
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:WhiteBalance="As Shot" crs:Temperature="5275" crs:Tint="13"/>"#,
+    );
+    assert_eq!(to_partial(&as_shot, Target::RawAbsolute), json!({"wb": {"mode": "asShot"}}));
 }
