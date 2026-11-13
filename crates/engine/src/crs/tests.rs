@@ -369,3 +369,29 @@ fn disabled_lens_profile_switch_keeps_embedded_corrections() {
     let on = props(&preset_packet("", "").replace(r#"crs:LensProfileEnable="0""#, r#"crs:LensProfileEnable="1""#));
     assert!(apply_partial(&DevelopSettings::default(), &to_partial(&on, Target::Any), 1.0).optics.lens_profile);
 }
+
+/// A monochrome profile keeps its conversion in the Look's own parameters; Lightroom renders such a photo in B&W
+/// whatever the outer flag says. Either explicit conversion makes the photo B&W, and a profile's name alone never does.
+#[test]
+fn a_monochrome_look_makes_the_photo_bw_whatever_the_outer_flag_says() {
+    for (outer, nested, name, expected) in [
+        (Some("False"), Some("True"), "Procedural look", Some("bw")),
+        (Some("True"), Some("False"), "Procedural look", Some("bw")),
+        (Some("False"), Some("False"), "Procedural look", Some("color")),
+        (Some("False"), None, "Procedural look", Some("color")),
+        (None, Some("True"), "Procedural look", Some("bw")),
+        (None, Some("False"), "Procedural look", Some("color")),
+        (None, None, "Adobe Monochrome", None),
+    ] {
+        let outer = outer.map_or(String::new(), |v| format!(r#"crs:ConvertToGrayscale="{v}""#));
+        let nested = nested.map_or(String::new(), |v| format!(r#"crs:ConvertToGrayscale="{v}""#));
+        let xml = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {outer}>
+            <crs:Look><rdf:Description crs:Name="{name}"><crs:Parameters><rdf:Description {nested}/></crs:Parameters></rdf:Description></crs:Look>
+            </rdf:Description></rdf:RDF></x:xmpmeta>"#
+        );
+        let partial = to_partial(&props(&xml), Target::RawAbsolute);
+        assert_eq!(partial.get("treatment").and_then(Value::as_str), expected, "outer {outer:?}, look {nested:?}");
+    }
+}

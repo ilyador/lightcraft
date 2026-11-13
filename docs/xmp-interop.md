@@ -164,7 +164,7 @@ application's renderer and is ignored: the photo keeps LightCraft's own process,
 | `Vibrance`, `Saturation` | `color.vibrance`, `color.saturation` | 1:1 |
 | `Texture`, `Clarity2012`, `Dehaze` | `effects.texture`, `effects.clarity`, `effects.dehaze` | 1:1 |
 | `HueAdjustment<Band>`, `SaturationAdjustment<Band>`, `LuminanceAdjustment<Band>` | `mixer.<band>.hue/sat/lum` | bands Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta |
-| `ConvertToGrayscale` | `treatment` | `True` → B&W |
+| `ConvertToGrayscale`, `Look/Parameters/ConvertToGrayscale` | `treatment` | `True` in either → B&W: a monochrome profile (B&W 01…) keeps its conversion in the Look's parameters, and Lightroom renders the photo in B&W even when the outer field says `False`. The profile's table and curve are not read |
 | `GrayMixer<Band>` | `bw_mix.<band>` | |
 | `ParametricShadows`, `ParametricDarks`, `ParametricLights`, `ParametricHighlights` | `curve.shadows/darks/lights/highlights` | |
 | `ParametricShadowSplit`, `ParametricMidtoneSplit`, `ParametricHighlightSplit` | `curve.split_shadows/split_mid/split_highlights` | |

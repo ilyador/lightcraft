@@ -307,7 +307,13 @@ pub fn to_partial(props: &Props, target: Target) -> Value {
     }
 
     // ---- Treatment + B&W mix
-    if let Some(bw) = boolean(props, "crs:ConvertToGrayscale") {
+    // A monochrome profile saves its conversion in the Look's own parameters, and Lightroom renders
+    // such a photo in B&W even when the outer flag says False (checked against Lightroom exports of
+    // B&W 07/10/11/12 edits): either explicit conversion makes the photo B&W. The profile's table and
+    // curve are not read here.
+    let treatment = boolean(props, "crs:ConvertToGrayscale");
+    let profile_treatment = boolean(props, "crs:Look/crs:Parameters/crs:ConvertToGrayscale");
+    if let Some(bw) = treatment.zip(profile_treatment).map(|(a, b)| a || b).or(treatment).or(profile_treatment) {
         put(o, "treatment", json!(if bw { "bw" } else { "color" }));
     }
     for (band, crs) in MIXER_BANDS.iter().zip(CRS_BANDS) {
