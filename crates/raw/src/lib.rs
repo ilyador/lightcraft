@@ -53,7 +53,7 @@ mod wb_estimate;
 pub use craft_raw::{
     BlackLevel, Cfa, MAX_SAMPLES, PREVIEW_PREFIX, PreviewColorSpace, PreviewRange, RawData, RawError, RawFormat, Rect, Result, SemanticMask,
     bounded_preview, embedded_preview, embedded_preview_color_space, embedded_preview_covering, embedded_preview_dynamic_range_optimized,
-    embedded_preview_from_range, ljpeg, probe, semantic_masks, stretched_height,
+    embedded_preview_from_range, is_enhanced_dng, ljpeg, probe, semantic_masks, stretched_height,
 };
 pub use demosaic::{Method, demosaic};
 pub use dngwrite::{DngCompression, DngWriteOptions, write_dng, write_dng_with_size, write_rendered_dng};
